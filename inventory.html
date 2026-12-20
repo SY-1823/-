@@ -445,6 +445,133 @@ function showToast(message, type) {
     setTimeout(function() { el.remove(); }, 2500);
 }
 
+// ============ 通用增强：本地备份 / 导入校验 / 条件数量更新 / 日志补写 ============
+var pendingLogs = []; // [{ desc, payload: [] }] 库存已写入但日志未写入的待补写记录
+
+function dlPad2(n) { return (n < 10 ? '0' : '') + n; }
+
+function downloadJsonFile(obj, filename) {
+    var blob = new Blob([JSON.stringify(obj, null, 2)], { type: 'application/json' });
+    var url = URL.createObjectURL(blob);
+    var a = document.createElement('a');
+    a.href = url; a.download = filename;
+    document.body.appendChild(a); a.click(); document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+}
+
+// 把页面当前已加载的云端数据整理成与「导出 JSON」一致的格式，用于导入前本地备份
+function buildBackupPayload() {
+    var obj = { categories: data.categories, inventory: {}, logs: data.logs, customers: data.customers, suppliers: data.suppliers };
+    Object.keys(data.inventory).forEach(function(k) {
+        var v = data.inventory[k];
+        obj.inventory[k] = { name: v.name, category: v.category, qty: v.quantity, supplier: v.supplier, supplier_country: v.supplier_country, product_code: v.product_code, product_code2: v.product_code2, discount_price: v.discount_price, cost_price: v.cost_price, sale_price: v.sale_price };
+    });
+    return obj;
+}
+
+function makeBackupName() {
+    var d = new Date();
+    return '库存备份_' + d.getFullYear() + dlPad2(d.getMonth() + 1) + dlPad2(d.getDate()) + '_' + dlPad2(d.getHours()) + dlPad2(d.getMinutes()) + dlPad2(d.getSeconds()) + '.json';
+}
+
+// 导入前全量校验：全部通过才允许动云端数据
+function validateImportPayload(imported) {
+    var errors = [];
+    if (!imported || typeof imported !== 'object' || Array.isArray(imported)) return { ok: false, errors: ['根节点不是 JSON 对象'] };
+    if (!Array.isArray(imported.categories)) errors.push('缺少 categories 数组');
+    if (!imported.inventory || typeof imported.inventory !== 'object' || Array.isArray(imported.inventory)) errors.push('缺少 inventory 对象');
+    if (imported.logs != null && !Array.isArray(imported.logs)) errors.push('logs 不是数组');
+    if (imported.customers != null && !Array.isArray(imported.customers)) errors.push('customers 不是数组');
+    if (imported.suppliers != null && !Array.isArray(imported.suppliers)) errors.push('suppliers 不是数组');
+    if (errors.length > 0) return { ok: false, errors: errors };
+    (imported.categories || []).forEach(function(c, i) {
+        var n = (typeof c === 'string') ? c : (c && c.name);
+        if (!n || !String(n).trim()) errors.push('categories 第 ' + (i + 1) + ' 项名称为空');
+    });
+    var invKeys = Object.keys(imported.inventory || {});
+    invKeys.forEach(function(k) {
+        var v = imported.inventory[k];
+        if (!v || typeof v !== 'object') { errors.push('inventory["' + k + '"] 不是对象'); return; }
+        if (!String(v.name || k).trim()) errors.push('inventory["' + k + '"] 名称为空');
+        var q = (v.qty != null ? v.qty : v.quantity);
+        if (q != null && (isNaN(Number(q)) || Number(q) < 0)) errors.push('inventory["' + k + '"] 数量非法：' + q);
+        ['discount_price', 'cost_price', 'sale_price'].forEach(function(f) {
+            if (v[f] != null && v[f] !== '' && isNaN(Number(v[f]))) errors.push('inventory["' + k + '"] 字段 ' + f + ' 不是数字：' + v[f]);
+        });
+    });
+    if (invKeys.length === 0 && (imported.categories || []).length === 0) errors.push('文件里没有任何分类和库存数据');
+    return { ok: errors.length === 0, errors: errors, invCount: invKeys.length };
+}
+
+// 带条件校验的数量写入：仅当云端 quantity 仍等于 expectedQty 时才写入
+// 返回 true=写入成功（影响 1 行）；false=云端数量已被其他操作改过，本次未写入
+async function patchQtyGuarded(id, expectedQty, patchBody) {
+    var path = '/inventory?id=eq.' + encodeURIComponent(String(id)) + '&quantity=eq.' + encodeURIComponent(String(expectedQty));
+    var res = await apiFetch(path, { method: 'PATCH', body: patchBody, headers: PREFER_RETURN });
+    if (Array.isArray(res)) return res.length > 0;
+    return !!res;
+}
+
+// 写库前预检：云端数量与页面读取值不一致的条目，返回可读的冲突说明
+async function checkQtyConflicts(targets) {
+    var conflicts = [];
+    if (!targets || targets.length === 0) return conflicts;
+    var rows = await Promise.all(targets.map(function(t) {
+        return apiFetch('/inventory?id=eq.' + encodeURIComponent(String(t.id)) + '&select=id,quantity').then(function(r) {
+            return { name: t.name, expected: t.expected, found: !!(r && r.length > 0), current: (r && r.length > 0) ? r[0].quantity : null, readError: null };
+        }).catch(function(e) { return { name: t.name, expected: t.expected, found: true, current: t.expected, readError: e.message }; });
+    }));
+    rows.forEach(function(r) {
+        if (r.readError) return; // 读取失败不阻断，交给条件更新兜底
+        if (!r.found) { conflicts.push(r.name + '（页面 ' + r.expected + ' / 云端已不存在）'); return; }
+        if (Number(r.current) !== Number(r.expected)) conflicts.push(r.name + '（页面 ' + r.expected + ' / 云端 ' + r.current + '）');
+    });
+    return conflicts;
+}
+
+// 库存写入成功但日志写入失败：记录待补写，并在页面底部提供重试入口
+function queuePendingLog(desc, payload) {
+    pendingLogs.push({ desc: desc, payload: payload });
+    renderPendingLogs();
+}
+
+function clearPendingLogs() {
+    if (pendingLogs.length === 0) return;
+    if (!confirm('确定放弃这 ' + pendingLogs.length + ' 条待补写日志吗？放弃后这些操作记录将不再补写。')) return;
+    pendingLogs = [];
+    renderPendingLogs();
+    showToast('已放弃补写日志', 'info');
+}
+
+function renderPendingLogs() {
+    var bar = document.getElementById('pendingLogBar');
+    if (pendingLogs.length === 0) { if (bar) bar.remove(); return; }
+    if (!bar) {
+        bar = document.createElement('div');
+        bar.id = 'pendingLogBar';
+        bar.style.cssText = 'position:fixed;left:50%;transform:translateX(-50%);bottom:16px;z-index:9999;max-width:92vw;background:#fff4e5;border:1px solid #ffb74d;border-radius:8px;padding:10px 14px;box-shadow:0 4px 16px rgba(0,0,0,.16);font-size:13px;display:flex;align-items:center;gap:10px;flex-wrap:wrap;';
+        document.body.appendChild(bar);
+    }
+    bar.innerHTML = '<span style="color:#8a5300;">库存已更新，但仍有 <strong>' + pendingLogs.length + '</strong> 条操作日志未写入：' + escHtml(pendingLogs.map(function(x) { return x.desc; }).join('；')) + '</span>' +
+        '<button class="btn btn-xs btn-primary" onclick="retryPendingLogs()">重试补写日志</button>' +
+        '<button class="btn btn-xs btn-outline" onclick="clearPendingLogs()">放弃</button>';
+}
+
+async function retryPendingLogs() {
+    if (pendingLogs.length === 0) return;
+    var remain = [], okCount = 0;
+    for (var i = 0; i < pendingLogs.length; i++) {
+        try {
+            await apiFetch('/operation_logs', { method: 'POST', body: pendingLogs[i].payload, headers: PREFER_RETURN });
+            okCount++;
+        } catch (e) { remain.push(pendingLogs[i]); }
+    }
+    pendingLogs = remain;
+    renderPendingLogs();
+    if (remain.length === 0) { showToast('日志已补写成功 ' + okCount + ' 条', 'success'); await loadFromSupabase(); }
+    else { showToast('仍有 ' + remain.length + ' 条日志补写失败，请检查网络后重试', 'error'); }
+}
+
 // ============ 加载数据 ============
 async function loadFromSupabase() {
     setConnectionStatus('connecting');
@@ -566,20 +693,42 @@ async function doBatchInboundExec(items, supplier) {
             return;
         }
 
-        // 2. 并行执行所有写操作
-        var upserts = items.map(function(it) {
-            var existing = findMatch(it);
-            if (existing) {
-                var patchBody = { quantity: existing.quantity + it.quantity, category: it.category, supplier: supplier, product_code: it.product_code, updated_at: new Date().toISOString() };
-                if (it.discount_price > 0) patchBody.discount_price = it.discount_price;
-                if (it.cost_price > 0) patchBody.cost_price = it.cost_price;
-                if (it.sale_price > 0) patchBody.sale_price = it.sale_price;
-                return apiFetch('/inventory?id=eq.' + existing.id, { method: 'PATCH', body: patchBody });
+        // 2. 写库前预检：云端数量必须仍等于页面读取值，否则拒绝写入并提示刷新
+        var guardTargets = items.map(function(it) {
+            var ex = findMatch(it);
+            return ex ? { id: ex.id, expected: ex.quantity, name: it.name } : null;
+        }).filter(function(t) { return !!t; });
+        var conflicts = await checkQtyConflicts(guardTargets);
+        if (conflicts.length > 0) {
+            showToast('入库被拒绝，未写入任何数据：' + conflicts.join('、') + ' 的云端库存与页面显示不一致，请刷新后重试', 'error');
+            unlockUI();
+            return;
+        }
+
+        // 3. 逐项写库存：存量行走条件更新（数量条件不满足立即中止），新增行直接 POST
+        var upsertResults = [];
+        var writtenCount = 0;
+        for (var ui = 0; ui < items.length; ui++) {
+            var uit = items[ui];
+            var uexisting = findMatch(uit);
+            if (uexisting) {
+                var patchBody = { quantity: uexisting.quantity + uit.quantity, category: uit.category, supplier: supplier, product_code: uit.product_code, updated_at: new Date().toISOString() };
+                if (uit.discount_price > 0) patchBody.discount_price = uit.discount_price;
+                if (uit.cost_price > 0) patchBody.cost_price = uit.cost_price;
+                if (uit.sale_price > 0) patchBody.sale_price = uit.sale_price;
+                var okGuard = await patchQtyGuarded(uexisting.id, uexisting.quantity, patchBody);
+                if (!okGuard) {
+                    if (writtenCount > 0) await loadFromSupabase();
+                    showToast('入库中止：' + uit.name + ' 的云端库存已被其他操作修改，前 ' + writtenCount + ' 项已写入但未记录日志，请刷新核对后重试', 'error');
+                    unlockUI();
+                    return;
+                }
+                upsertResults.push(null);
             } else {
-                return apiFetch('/inventory', { method: 'POST', body: { name: it.name, category: it.category, quantity: it.quantity, supplier: supplier, product_code: it.product_code, discount_price: it.discount_price, cost_price: it.cost_price, sale_price: it.sale_price }, headers: PREFER_RETURN });
+                upsertResults.push(await apiFetch('/inventory', { method: 'POST', body: { name: uit.name, category: uit.category, quantity: uit.quantity, supplier: supplier, product_code: uit.product_code, discount_price: uit.discount_price, cost_price: uit.cost_price, sale_price: uit.sale_price }, headers: PREFER_RETURN }));
             }
-        });
-        var upsertResults = await Promise.all(upserts);
+            writtenCount++;
+        }
 
         var logs = items.filter(function(it) { return it.quantity !== 0; }).map(function(it) {
             return { item_name: it.name, category: it.category, quantity_change: it.quantity, type: 'inbound', supplier_name: supplier };
@@ -594,21 +743,30 @@ async function doBatchInboundExec(items, supplier) {
             return { id: existing ? existing.id : newId, name: it.name, oldQty: existing ? existing.quantity : 0, oldCategory: existing ? existing.category : null, oldSupplier: existing ? existing.supplier : null, oldSupplierCountry: existing ? existing.supplier_country : null, oldProductCode: existing ? existing.product_code : null, oldTax: existing ? existing.discount_price : null, oldCost: existing ? existing.cost_price : null, oldSalePrice: existing ? existing.sale_price : null, wasNew: !existing };
         });
 
-        // 3. 并行：写日志 + 自动保存供应商
-        var tasks = [];
-        if (logs.length > 0) tasks.push(apiFetch('/operation_logs', { method: 'POST', body: logs, headers: PREFER_RETURN }));
-        if (supplier) {
-            tasks.push(apiFetch('/suppliers?select=id&name=eq.' + encodeURIComponent(supplier)).then(function(r) {
-                if (!r || r.length === 0) return apiFetch('/suppliers', { method: 'POST', body: { name: supplier, country: '' }, headers: PREFER_RETURN });
-            }));
-        }
+        // 4. 写日志与供应商：与库存写入分开处理，日志失败不改写库存结果提示
         var logIds = [];
-        if (tasks.length > 0) {
-            var taskResults = await Promise.all(tasks);
-            if (logs.length > 0) logIds = (taskResults[0] || []).map(function(l) { return l.id; });
+        var logFailed = false, logErrMsg = '';
+        if (logs.length > 0) {
+            try {
+                var logRes = await apiFetch('/operation_logs', { method: 'POST', body: logs, headers: PREFER_RETURN });
+                logIds = (logRes || []).map(function(l) { return l.id; });
+            } catch (logErr) {
+                logFailed = true; logErrMsg = logErr.message;
+                queuePendingLog('入库 ' + items.length + ' 项', logs);
+            }
+        }
+        if (supplier) {
+            try {
+                var supRows = await apiFetch('/suppliers?select=id&name=eq.' + encodeURIComponent(supplier));
+                if (!supRows || supRows.length === 0) await apiFetch('/suppliers', { method: 'POST', body: { name: supplier, country: '' }, headers: PREFER_RETURN });
+            } catch (supErr) { console.warn('供应商自动保存失败：' + supErr.message); }
         }
 
-        showToast('批量入库成功：' + items.length + ' 项', 'success');
+        if (logFailed) {
+            showToast('库存已更新 ' + items.length + ' 项，但操作日志未记录（' + logErrMsg + '）。请点页面底部「重试补写日志」', 'error');
+        } else {
+            showToast('批量入库成功：' + items.length + ' 项', 'success');
+        }
         document.getElementById('inSupplier').value = '';
         document.getElementById('inboundBatchBody').innerHTML = '';
         addInboundRow();
@@ -696,30 +854,57 @@ async function doBatchOutboundExec(items, customer, customerCountry) {
     if (uiLocked) return;
     lockUI();
     try {
-        // 并行执行所有库存扣减
+        // 扣减前先记录撤销快照
         var snapshots = items.map(function(it) {
             return { id: it.id, name: it.name, oldQty: it.curQty, qty: it.quantity, category: it.category, outPrice: it.outPrice };
         });
-        var patches = items.map(function(it) {
-            return apiFetch('/inventory?id=eq.' + it.id, { method: 'PATCH', body: { quantity: it.curQty - it.quantity, updated_at: new Date().toISOString() } });
-        });
-        await Promise.all(patches);
+        // 扣减前预检：云端数量必须仍等于页面读取值，否则拒绝扣减并提示刷新
+        var conflicts = await checkQtyConflicts(items.map(function(it) { return { id: it.id, expected: it.curQty, name: it.name }; }));
+        if (conflicts.length > 0) {
+            showToast('出库被拒绝，未做任何扣减：' + conflicts.join('、') + ' 的云端库存与页面显示不一致，请刷新后重试', 'error');
+            unlockUI();
+            return;
+        }
+        // 逐项扣减：带 quantity 条件更新，条件不满足立即中止
+        var outDone = 0;
+        for (var oi = 0; oi < items.length; oi++) {
+            var oit = items[oi];
+            var okOut = await patchQtyGuarded(oit.id, oit.curQty, { quantity: oit.curQty - oit.quantity, updated_at: new Date().toISOString() });
+            if (!okOut) {
+                if (outDone > 0) await loadFromSupabase();
+                showToast('出库中止：' + oit.name + ' 的云端库存已被其他操作修改，前 ' + outDone + ' 项已扣减但未记录日志，请刷新核对后重试', 'error');
+                unlockUI();
+                return;
+            }
+            outDone++;
+        }
 
         var logs = items.map(function(it) {
             return { item_name: it.name, category: it.category, quantity_change: -it.quantity, type: 'outbound', customer_name: customer, customer_country: customerCountry, unit_price: it.outPrice, total_price: it.outPrice * it.quantity };
         });
 
-        // 并行：写日志 + 自动保存客户
-        var tasks = [apiFetch('/operation_logs', { method: 'POST', body: logs, headers: PREFER_RETURN })];
-        if (customer) {
-            tasks.push(apiFetch('/customers?select=id&name=eq.' + encodeURIComponent(customer)).then(function(r) {
-                if (!r || r.length === 0) return apiFetch('/customers', { method: 'POST', body: { name: customer, country: customerCountry }, headers: PREFER_RETURN });
-            }));
+        // 写日志与客户：与库存扣减分开处理，日志失败不改写库存结果提示
+        var logIds = [];
+        var logFailed = false, logErrMsg = '';
+        try {
+            var logRes = await apiFetch('/operation_logs', { method: 'POST', body: logs, headers: PREFER_RETURN });
+            logIds = (logRes || []).map(function(l) { return l.id; });
+        } catch (logErr) {
+            logFailed = true; logErrMsg = logErr.message;
+            queuePendingLog('出库 ' + items.length + ' 项', logs);
         }
-        var taskResults = await Promise.all(tasks);
-        var logIds = (taskResults[0] || []).map(function(l) { return l.id; });
+        if (customer) {
+            try {
+                var cusRows = await apiFetch('/customers?select=id&name=eq.' + encodeURIComponent(customer));
+                if (!cusRows || cusRows.length === 0) await apiFetch('/customers', { method: 'POST', body: { name: customer, country: customerCountry }, headers: PREFER_RETURN });
+            } catch (cusErr) { console.warn('客户自动保存失败：' + cusErr.message); }
+        }
 
-        showToast('批量出库成功：' + items.length + ' 项', 'success');
+        if (logFailed) {
+            showToast('库存已扣减 ' + items.length + ' 项，但操作日志未记录（' + logErrMsg + '）。请点页面底部「重试补写日志」', 'error');
+        } else {
+            showToast('批量出库成功：' + items.length + ' 项', 'success');
+        }
         document.getElementById('outCustomer').value = ''; document.getElementById('outCustomerCountry').value = '';
         document.getElementById('outboundBatchBody').innerHTML = '';
         addOutboundRow();
@@ -821,20 +1006,34 @@ async function saveEdit(id) {
     var item = data.inventory[id];
     lockUI();
     try {
-        await apiFetch('/inventory?id=eq.' + id, { method: 'PATCH', body: { name: newName, quantity: qty, category: cat, supplier: sup, product_code: pcode, product_code2: pcode2, discount_price: tprice, cost_price: cprice, sale_price: sp, updated_at: new Date().toISOString() } });
-        var diff = qty - item.quantity;
-        var editLogId = null;
-        if (diff !== 0) {
-            var logRes = await apiFetch('/operation_logs', { method: 'POST', body: { item_name: newName, category: cat, quantity_change: diff, type: diff > 0 ? 'inbound' : 'outbound', supplier_name: sup }, headers: PREFER_RETURN });
-            editLogId = (logRes && logRes.length > 0) ? logRes[0].id : null;
+        // 带条件校验：只有当云端数量仍等于页面读取的旧数量时才写入
+        var okEdit = await patchQtyGuarded(id, item.quantity, { name: newName, quantity: qty, category: cat, supplier: sup, product_code: pcode, product_code2: pcode2, discount_price: tprice, cost_price: cprice, sale_price: sp, updated_at: new Date().toISOString() });
+        if (!okEdit) {
+            showToast('保存被拒绝：' + item.name + ' 的云端数量已变为其他值（页面读取 ' + item.quantity + '），本次未写入，请刷新后重试', 'error');
+            unlockUI();
+            return;
         }
-        // Auto-save supplier
-        if (sup) {
-            var supData = await apiFetch('/suppliers?select=id&name=eq.' + encodeURIComponent(sup));
-            if (!supData || supData.length === 0) {
-                await apiFetch('/suppliers', { method: 'POST', body: { name: sup, country: '' }, headers: PREFER_RETURN });
-                data.suppliers.push({ name: sup, country: '' });
+        var diff = qty - item.quantity;
+        var editLogId = null, editLogFailed = false, editLogErrMsg = '';
+        var editLogBody = { item_name: newName, category: cat, quantity_change: diff, type: diff > 0 ? 'inbound' : 'outbound', supplier_name: sup };
+        if (diff !== 0) {
+            try {
+                var logRes = await apiFetch('/operation_logs', { method: 'POST', body: editLogBody, headers: PREFER_RETURN });
+                editLogId = (logRes && logRes.length > 0) ? logRes[0].id : null;
+            } catch (logErr) {
+                editLogFailed = true; editLogErrMsg = logErr.message;
+                queuePendingLog('编辑 ' + newName + '（数量 ' + diff + '）', [editLogBody]);
             }
+        }
+        // Auto-save supplier（失败只记控制台，不影响库存保存结果）
+        if (sup) {
+            try {
+                var supData = await apiFetch('/suppliers?select=id&name=eq.' + encodeURIComponent(sup));
+                if (!supData || supData.length === 0) {
+                    await apiFetch('/suppliers', { method: 'POST', body: { name: sup, country: '' }, headers: PREFER_RETURN });
+                    data.suppliers.push({ name: sup, country: '' });
+                }
+            } catch (supErr) { console.warn('供应商自动保存失败：' + supErr.message); }
         }
         var oldName = item.name, oldQty = item.quantity, oldCat = item.category, oldSup = item.supplier, oldSupC = item.supplier_country, oldCode = item.product_code, oldCode2 = item.product_code2, oldTax = item.discount_price, oldCost = item.cost_price, oldSale = item.sale_price;
         data.inventory[id] = { id: id, name: newName, category: cat, quantity: qty, supplier: sup, supplier_country: (item && item.supplier_country) || '', product_code: pcode, product_code2: pcode2, discount_price: tprice, cost_price: cprice, sale_price: sp };
@@ -845,7 +1044,11 @@ async function saveEdit(id) {
         updateStats();
         renderLogs();
         renderSuppliers();
-        showToast(newName + ' 已更新', 'success');
+        if (editLogFailed) {
+            showToast(newName + ' 的库存已更新，但操作日志未记录（' + editLogErrMsg + '）。请点页面底部「重试补写日志」', 'error');
+        } else {
+            showToast(newName + ' 已更新', 'success');
+        }
         pushUndo('编辑 ' + newName, async function() {
             await apiFetch('/inventory?id=eq.' + id, { method: 'PATCH', body: { name: oldName, quantity: oldQty, category: oldCat, supplier: oldSup, supplier_country: oldSupC, product_code: oldCode, product_code2: oldCode2, discount_price: oldTax, cost_price: oldCost, sale_price: oldSale, updated_at: new Date().toISOString() } });
             if (editLogId) { await apiFetch('/operation_logs?id=eq.' + editLogId, { method: 'DELETE' }); }
@@ -861,7 +1064,7 @@ async function deleteItem(id) {
     if (!confirm('确定删除 "' + item.name + '" 吗？')) return;
     if (uiLocked) return;
     lockUI();
-    var oldItem = { name: item.name, category: item.category, quantity: item.quantity, supplier: item.supplier, supplier_country: item.supplier_country, product_code: item.product_code, product_code2: item.product_code2, cost_price: item.cost_price, sale_price: item.sale_price, id: item.id };
+    var oldItem = { name: item.name, category: item.category, quantity: item.quantity, supplier: item.supplier, supplier_country: item.supplier_country, product_code: item.product_code, product_code2: item.product_code2, discount_price: item.discount_price, cost_price: item.cost_price, sale_price: item.sale_price, id: item.id };
     try {
         await apiFetch('/inventory?id=eq.' + id, { method: 'DELETE' });
         showToast(item.name + ' 已删除', 'success');
@@ -923,12 +1126,33 @@ function exportData() {
 
 async function importData(event) {
     var file = event.target.files[0]; if (!file) return;
+    event.target.value = '';
     var reader = new FileReader();
     reader.onload = async function(e) {
+        var backupName = '';
         try {
-            var imported = JSON.parse(e.target.result);
-            if (!imported.categories || !imported.inventory) throw new Error('数据格式不正确');
-            if (!confirm('导入将覆盖当前云端所有数据，确定继续？')) return;
+            // 1. 解析：文件本身不是合法 JSON 时直接终止，完全不碰云端
+            var imported;
+            try { imported = JSON.parse(e.target.result); }
+            catch (parseErr) { throw new Error('文件不是合法的 JSON（' + parseErr.message + '）'); }
+
+            // 2. 全量校验：任何一项不通过都在删除数据之前终止
+            var chk = validateImportPayload(imported);
+            if (!chk.ok) {
+                var shown = chk.errors.slice(0, 5).join('；');
+                showToast('导入已取消（云端数据未做任何改动）：数据校验未通过 — ' + shown + (chk.errors.length > 5 ? ' 等共 ' + chk.errors.length + ' 项问题' : ''), 'error');
+                return;
+            }
+
+            // 3. 删除之前先把当前云端数据导出成本地备份文件
+            backupName = makeBackupName();
+            downloadJsonFile(buildBackupPayload(), backupName);
+            if (!confirm('即将覆盖云端全部数据（本次将写入 ' + chk.invCount + ' 条库存）。\n\n已先把当前云端数据导出为本地备份文件：\n' + backupName + '\n（保存在浏览器默认下载目录）\n\n如需恢复：在本页点「导入 JSON」，选择该备份文件即可。\n\n确定继续导入？')) {
+                showToast('已取消导入，云端数据未做任何改动。备份文件 ' + backupName + ' 已下载，可自行删除', 'info');
+                return;
+            }
+
+            // 4. 校验与备份都通过后才执行覆盖写入
             setConnectionStatus('connecting'); showToast('正在导入...', 'info');
             await apiFetch('/operation_logs?id=neq.0', { method: 'DELETE' });
             await apiFetch('/inventory?id=neq.0', { method: 'DELETE' });
@@ -938,13 +1162,20 @@ async function importData(event) {
             if (imported.categories.length > 0) { await apiFetch('/categories', { method: 'POST', body: imported.categories.map(function(c) { return { name: typeof c === 'string' ? c : c.name }; }), headers: PREFER_RETURN }); }
             var invRows = []; Object.keys(imported.inventory).forEach(function(k) { var v = imported.inventory[k]; invRows.push({ name: v.name || k, category: v.category, quantity: v.qty || v.quantity || 0, supplier: v.supplier || '', supplier_country: v.supplier_country || '', product_code: v.product_code || '', product_code2: v.product_code2 || '', discount_price: v.discount_price || 0, cost_price: v.cost_price || 0, sale_price: v.sale_price || 0 }); });
             if (invRows.length > 0) { await apiFetch('/inventory', { method: 'POST', body: invRows, headers: PREFER_RETURN }); }
-            if (imported.logs && imported.logs.length > 0) { await apiFetch('/operation_logs', { method: 'POST', body: imported.logs.map(function(l) { return { item_name: l.item, category: l.category, quantity_change: parseInt(String(l.change).replace('+','')) || 0, type: l.action === '入库' ? 'inbound' : 'outbound', customer_name: l.customer_name||'', customer_country: l.customer_country||'', supplier_name: l.supplier_name || '', unit_price: l.unit_price || 0, total_price: l.total_price || 0 }; }), headers: PREFER_RETURN }); }
-            if (imported.customers && imported.customers.length > 0) { await apiFetch('/customers', { method: 'POST', body: imported.customers, headers: PREFER_RETURN }); }
-            if (imported.suppliers && imported.suppliers.length > 0) { await apiFetch('/suppliers', { method: 'POST', body: imported.suppliers, headers: PREFER_RETURN }); }
-            showToast('数据导入成功', 'success'); await loadFromSupabase();
-        } catch(err) { setConnectionStatus('error'); showToast('导入失败：' + err.message, 'error'); }
+            if (imported.logs && imported.logs.length > 0) { await apiFetch('/operation_logs', { method: 'POST', body: imported.logs.map(function(l) { return { item_name: l.item_name || l.item, category: l.category, quantity_change: (l.quantity_change != null ? (Number(l.quantity_change) || 0) : (parseInt(String(l.change).replace('+','')) || 0)), type: (l.type === 'inbound' || l.type === 'outbound') ? l.type : (l.action === '入库' ? 'inbound' : 'outbound'), customer_name: l.customer_name || '', customer_country: l.customer_country || '', supplier_name: l.supplier_name || '', unit_price: l.unit_price || 0, total_price: l.total_price || 0 }; }), headers: PREFER_RETURN }); }
+            if (imported.customers && imported.customers.length > 0) { await apiFetch('/customers', { method: 'POST', body: imported.customers.map(function(c) { return { name: c.name, country: c.country || '' }; }), headers: PREFER_RETURN }); }
+            if (imported.suppliers && imported.suppliers.length > 0) { await apiFetch('/suppliers', { method: 'POST', body: imported.suppliers.map(function(sp) { return { name: sp.name, country: sp.country || '' }; }), headers: PREFER_RETURN }); }
+            showToast('数据导入成功：' + invRows.length + ' 条库存。导入前的云端数据已备份为 ' + backupName, 'success');
+            await loadFromSupabase();
+        } catch (err) {
+            setConnectionStatus('error');
+            var tail = backupName
+                ? '。云端数据可能已被部分修改，请用本页「导入 JSON」重新导入备份文件「' + backupName + '」（浏览器默认下载目录）来恢复原数据'
+                : '。云端数据未做任何改动';
+            showToast('导入失败（' + err.message + '）' + tail, 'error');
+        }
     };
-    reader.readAsText(file); event.target.value = '';
+    reader.readAsText(file);
 }
 
 // ==================== Excel 导入导出（整表全覆盖模式）====================
