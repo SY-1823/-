@@ -72,24 +72,30 @@ tbody td { padding: 8px 8px; border-bottom: 1px solid var(--border); vertical-al
 tbody tr:hover { background: #f9fafb; }
 tbody tr.editing { background: #eef2ff; }
 .text-right { text-align: right; } .text-center { text-align: center; }
-/* 库存总览：固定列宽布局（11 列宽度由 colgroup 锁定，列间距统一 10px，长内容不撑列） */
-#panel-overview table { table-layout: fixed; width: 100%; min-width: 1160px; }
-#panel-overview thead th, #panel-overview tbody td { padding-left: 10px; padding-right: 10px; }
-#panel-overview thead th:first-child, #panel-overview tbody td:first-child { padding-left: 12px; }
-#panel-overview thead th:last-child, #panel-overview tbody td:last-child { padding-right: 12px; }
-#panel-overview tbody td { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-#panel-overview col.ov-name { width: 15%; }
-#panel-overview col.ov-code1 { width: 9%; }
-#panel-overview col.ov-code2 { width: 9%; }
-#panel-overview col.ov-cat { width: 8%; }
-#panel-overview col.ov-qty { width: 6%; }
-#panel-overview col.ov-cost { width: 8%; }
-#panel-overview col.ov-disc { width: 8%; }
-#panel-overview col.ov-sale { width: 8%; }
-#panel-overview col.ov-sup { width: 12%; }
-#panel-overview col.ov-status { width: 7%; }
-#panel-overview col.ov-act { width: 10%; }
+/* 库存总览：固定列宽布局（11 列宽度由 colgroup 锁定，收窄内边距，任何常见窗口宽度均不出现横向滚动） */
+#panel-overview table { table-layout: fixed; width: 100%; min-width: 0; }
+#panel-overview thead th { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#panel-overview thead th, #panel-overview tbody td { padding-left: 5px; padding-right: 5px; }
+#panel-overview thead th:first-child, #panel-overview tbody td:first-child { padding-left: 8px; }
+#panel-overview thead th:last-child, #panel-overview tbody td:last-child { padding-right: 8px; }
+/* 名称 / 编号1 / 编号2 / 分类：内容完整显示，必要时换行，不使用省略号 */
+#panel-overview tbody td:nth-child(-n+4) { white-space: normal; overflow: visible; word-break: break-word; overflow-wrap: anywhere; line-height: 1.35; }
+/* 库存数量 / 成本价 / 折扣价 / 售价 / 供应商 / 状态：单行显示，超长省略，不撑列 */
+#panel-overview tbody td:nth-child(n+5):nth-child(-n+10) { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* 操作列：按钮始终完整可见，列宽不足时换行而非被裁切 */
+#panel-overview tbody td:last-child { white-space: normal; overflow: visible; }
 #panel-overview tbody td input, #panel-overview tbody td select { width: 100% !important; min-width: 0; }
+#panel-overview col.ov-name { width: 19%; }
+#panel-overview col.ov-code1 { width: 7%; }
+#panel-overview col.ov-code2 { width: 7%; }
+#panel-overview col.ov-cat { width: 9%; }
+#panel-overview col.ov-qty { width: 7%; }
+#panel-overview col.ov-cost { width: 7%; }
+#panel-overview col.ov-disc { width: 7%; }
+#panel-overview col.ov-sale { width: 7%; }
+#panel-overview col.ov-sup { width: 10%; }
+#panel-overview col.ov-status { width: 6.5%; }
+#panel-overview col.ov-act { width: 13.5%; }
 
 .search-bar { display: flex; gap: 10px; margin-bottom: 14px; flex-wrap: wrap; }
 .search-bar input { flex: 1; min-width: 160px; height: 38px; padding: 0 10px; border: 1.5px solid var(--border); border-radius: var(--radius-sm); font-size: 13px; }
