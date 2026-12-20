@@ -72,11 +72,24 @@ tbody td { padding: 8px 8px; border-bottom: 1px solid var(--border); vertical-al
 tbody tr:hover { background: #f9fafb; }
 tbody tr.editing { background: #eef2ff; }
 .text-right { text-align: right; } .text-center { text-align: center; }
-/* 库存总览列间距统一：所有列左右内边距一致（移除原 .col-gap 对个别列的额外推开） */
-#panel-overview thead th { padding-left: 12px; padding-right: 12px; }
-#panel-overview tbody td { padding-left: 12px; padding-right: 12px; }
-#panel-overview thead th:first-child, #panel-overview tbody td:first-child { padding-left: 8px; }
-#panel-overview thead th:last-child, #panel-overview tbody td:last-child { padding-right: 8px; }
+/* 库存总览：固定列宽布局（11 列宽度由 colgroup 锁定，列间距统一 10px，长内容不撑列） */
+#panel-overview table { table-layout: fixed; width: 100%; min-width: 1160px; }
+#panel-overview thead th, #panel-overview tbody td { padding-left: 10px; padding-right: 10px; }
+#panel-overview thead th:first-child, #panel-overview tbody td:first-child { padding-left: 12px; }
+#panel-overview thead th:last-child, #panel-overview tbody td:last-child { padding-right: 12px; }
+#panel-overview tbody td { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#panel-overview col.ov-name { width: 15%; }
+#panel-overview col.ov-code1 { width: 9%; }
+#panel-overview col.ov-code2 { width: 9%; }
+#panel-overview col.ov-cat { width: 8%; }
+#panel-overview col.ov-qty { width: 6%; }
+#panel-overview col.ov-cost { width: 8%; }
+#panel-overview col.ov-disc { width: 8%; }
+#panel-overview col.ov-sale { width: 8%; }
+#panel-overview col.ov-sup { width: 12%; }
+#panel-overview col.ov-status { width: 7%; }
+#panel-overview col.ov-act { width: 10%; }
+#panel-overview tbody td input, #panel-overview tbody td select { width: 100% !important; min-width: 0; }
 
 .search-bar { display: flex; gap: 10px; margin-bottom: 14px; flex-wrap: wrap; }
 .search-bar input { flex: 1; min-width: 160px; height: 38px; padding: 0 10px; border: 1.5px solid var(--border); border-radius: var(--radius-sm); font-size: 13px; }
@@ -196,6 +209,7 @@ if (sessionStorage.getItem('_auth') === '1') {
         </div>
         <div class="table-wrapper">
             <table>
+                <colgroup><col class="ov-name"><col class="ov-code1"><col class="ov-code2"><col class="ov-cat"><col class="ov-qty"><col class="ov-cost"><col class="ov-disc"><col class="ov-sale"><col class="ov-sup"><col class="ov-status"><col class="ov-act"></colgroup>
                 <thead><tr><th>货物名称</th><th>编号1</th><th>编号2</th><th>分类</th><th class="text-right">库存数量</th><th class="text-right">成本价</th><th class="text-right">折扣价</th><th class="text-right">售价</th><th>供应商</th><th class="text-center">状态</th><th class="text-center">操作</th></tr></thead>
                 <tbody id="overviewTableBody"></tbody>
             </table>
@@ -775,15 +789,15 @@ function startEdit(id) {
     row.classList.add('editing');
     var cats = data.categories.map(function(c) { return '<option value="' + escAttr(c) + '"' + (c === item.category ? ' selected' : '') + '>' + escHtml(c) + '</option>'; }).join('');
     row.innerHTML =
-        '<td><input type="text" value="' + escAttr(item.name) + '" placeholder="名称" style="width:80px;height:32px;padding:0 6px;font-size:13px;" id="editName_' + id + '"></td>' +
-        '<td><input type="text" value="' + escAttr(item.product_code || '') + '" placeholder="编号1" style="width:80px;height:32px;padding:0 6px;font-size:13px;" id="editCode_' + id + '"></td>' +
-        '<td><input type="text" value="' + escAttr(item.product_code2 || '') + '" placeholder="编号2" style="width:80px;height:32px;padding:0 6px;font-size:13px;" id="editCode2_' + id + '"></td>' +
-        '<td><select class="inline-edit-select" style="width:90px;height:32px;padding:0 4px;font-size:12px;" id="editCat_' + id + '">' + cats + '</select></td>' +
-        '<td class="text-right"><input class="inline-edit-input" type="number" min="0" value="' + item.quantity + '" style="width:60px;" id="editQty_' + id + '"></td>' +
-        '<td class="text-right"><input class="inline-edit-input" type="number" step="0.01" value="' + (item.cost_price || 0) + '" style="width:60px;" id="editCost_' + id + '"></td>' +
-        '<td class="text-right"><input class="inline-edit-input" type="number" step="0.01" value="' + (item.discount_price || 0) + '" style="width:60px;" id="editTax_' + id + '"></td>' +
-        '<td class="text-right"><input class="inline-edit-input" type="number" step="0.01" value="' + (item.sale_price || 0) + '" style="width:60px;" id="editSale_' + id + '"></td>' +
-        '<td><input type="text" value="' + escAttr(item.supplier) + '" placeholder="供应商" style="width:70px;height:32px;padding:0 6px;font-size:13px;" id="editSup_' + id + '"></td>' +
+        '<td><input type="text" value="' + escAttr(item.name) + '" placeholder="名称" style="width:100%;min-width:0;height:32px;padding:0 6px;font-size:13px;" id="editName_' + id + '"></td>' +
+        '<td><input type="text" value="' + escAttr(item.product_code || '') + '" placeholder="编号1" style="width:100%;min-width:0;height:32px;padding:0 6px;font-size:13px;" id="editCode_' + id + '"></td>' +
+        '<td><input type="text" value="' + escAttr(item.product_code2 || '') + '" placeholder="编号2" style="width:100%;min-width:0;height:32px;padding:0 6px;font-size:13px;" id="editCode2_' + id + '"></td>' +
+        '<td><select class="inline-edit-select" style="width:100%;min-width:0;height:32px;padding:0 4px;font-size:12px;" id="editCat_' + id + '">' + cats + '</select></td>' +
+        '<td class="text-right"><input class="inline-edit-input" type="number" min="0" value="' + item.quantity + '" style="width:100%;min-width:0;" id="editQty_' + id + '"></td>' +
+        '<td class="text-right"><input class="inline-edit-input" type="number" step="0.01" value="' + (item.cost_price || 0) + '" style="width:100%;min-width:0;" id="editCost_' + id + '"></td>' +
+        '<td class="text-right"><input class="inline-edit-input" type="number" step="0.01" value="' + (item.discount_price || 0) + '" style="width:100%;min-width:0;" id="editTax_' + id + '"></td>' +
+        '<td class="text-right"><input class="inline-edit-input" type="number" step="0.01" value="' + (item.sale_price || 0) + '" style="width:100%;min-width:0;" id="editSale_' + id + '"></td>' +
+        '<td><input type="text" value="' + escAttr(item.supplier) + '" placeholder="供应商" style="width:100%;min-width:0;height:32px;padding:0 6px;font-size:13px;" id="editSup_' + id + '"></td>' +
         '<td class="text-center">-</td>' +
         '<td class="text-center"><button class="btn btn-xs btn-success" onclick="event.stopPropagation();saveEdit(\'' + id + '\')">保存</button> <button class="btn btn-xs btn-outline" onclick="event.stopPropagation();cancelEdit(\'' + id + '\')">取消</button></td>';
 }
