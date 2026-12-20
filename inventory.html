@@ -72,7 +72,11 @@ tbody td { padding: 8px 8px; border-bottom: 1px solid var(--border); vertical-al
 tbody tr:hover { background: #f9fafb; }
 tbody tr.editing { background: #eef2ff; }
 .text-right { text-align: right; } .text-center { text-align: center; }
-.col-gap { padding-left: 36px !important; }
+/* 库存总览列间距统一：所有列左右内边距一致（移除原 .col-gap 对个别列的额外推开） */
+#panel-overview thead th { padding-left: 12px; padding-right: 12px; }
+#panel-overview tbody td { padding-left: 12px; padding-right: 12px; }
+#panel-overview thead th:first-child, #panel-overview tbody td:first-child { padding-left: 8px; }
+#panel-overview thead th:last-child, #panel-overview tbody td:last-child { padding-right: 8px; }
 
 .search-bar { display: flex; gap: 10px; margin-bottom: 14px; flex-wrap: wrap; }
 .search-bar input { flex: 1; min-width: 160px; height: 38px; padding: 0 10px; border: 1.5px solid var(--border); border-radius: var(--radius-sm); font-size: 13px; }
@@ -192,7 +196,7 @@ if (sessionStorage.getItem('_auth') === '1') {
         </div>
         <div class="table-wrapper">
             <table>
-                <thead><tr><th>货物名称</th><th>编号1</th><th>编号2</th><th class="col-gap">分类</th><th class="text-right col-gap">库存数量</th><th class="text-right col-gap">成本价</th><th class="text-right col-gap">折扣价</th><th class="text-right col-gap">售价</th><th class="col-gap">供应商</th><th class="text-center">状态</th><th class="text-center">操作</th></tr></thead>
+                <thead><tr><th>货物名称</th><th>编号1</th><th>编号2</th><th>分类</th><th class="text-right">库存数量</th><th class="text-right">成本价</th><th class="text-right">折扣价</th><th class="text-right">售价</th><th>供应商</th><th class="text-center">状态</th><th class="text-center">操作</th></tr></thead>
                 <tbody id="overviewTableBody"></tbody>
             </table>
             <div class="empty-state" id="overviewEmpty" style="display:none">暂无库存数据</div>
@@ -206,7 +210,6 @@ if (sessionStorage.getItem('_auth') === '1') {
         <div class="card-title"><span class="icon"></span>批量入库</div>
         <div class="form-row" style="margin-bottom:12px;">
             <div class="form-group" style="max-width:200px;"><label>供应商名称</label><input type="text" id="inSupplier" placeholder="供应商名称（可选）" list="supplierList"></div>
-            <div class="form-group" style="max-width:160px;"><label>供应商国家</label><input type="text" id="inSupplierCountry" placeholder="国家（可选）"></div>
         </div>
         <table class="batch-table" id="inboundBatchTable">
             <thead><tr><th style="width:15%">货物名称</th><th style="width:13%">产品编号</th><th style="width:10%">分类</th><th style="width:7%">数量</th><th style="width:12%">折扣价</th><th style="width:12%">成本单价</th><th style="width:12%">售价</th><th style="width:6%"></th></tr></thead>
@@ -266,11 +269,10 @@ if (sessionStorage.getItem('_auth') === '1') {
         <div class="card-title"><span class="icon"></span>供应商列表</div>
         <div class="search-bar">
             <input type="text" id="supplierSearch" placeholder="搜索供应商名称..." oninput="renderSuppliers()">
-            <input type="text" id="supplierCountrySearch" placeholder="搜索国家..." oninput="renderSuppliers()">
         </div>
         <div class="table-wrapper">
             <table>
-                <thead><tr><th>供应商名称</th><th>国家</th><th>最近入库</th><th class="text-center">操作</th></tr></thead>
+                <thead><tr><th>供应商名称</th><th>最近入库</th><th class="text-center">操作</th></tr></thead>
                 <tbody id="supplierTableBody"></tbody>
             </table>
             <div class="empty-state" id="supplierEmpty" style="display:none">暂无供应商记录</div>
@@ -475,7 +477,6 @@ function addInboundRow() {
 function doBatchInbound() {
     var rows = document.querySelectorAll('#inboundBatchBody tr');
     var supplier = document.getElementById('inSupplier').value.trim();
-    var supplierCountry = document.getElementById('inSupplierCountry').value.trim();
     var items = [];
     for (var i = 0; i < rows.length; i++) {
         var cells = rows[i].querySelectorAll('td');
@@ -493,10 +494,10 @@ function doBatchInbound() {
         items.push({ name: name, product_code: productCode, category: category, quantity: qty, discount_price: taxPrice, cost_price: costPrice, sale_price: salePrice });
     }
     if (items.length === 0) { showToast('请至少添加一行入库货物', 'error'); return; }
-    doBatchInboundExec(items, supplier, supplierCountry);
+    doBatchInboundExec(items, supplier);
 }
 
-async function doBatchInboundExec(items, supplier, supplierCountry) {
+async function doBatchInboundExec(items, supplier) {
     if (uiLocked) return;
     lockUI();
     try {
@@ -555,13 +556,13 @@ async function doBatchInboundExec(items, supplier, supplierCountry) {
         var upserts = items.map(function(it) {
             var existing = findMatch(it);
             if (existing) {
-                var patchBody = { quantity: existing.quantity + it.quantity, category: it.category, supplier: supplier, supplier_country: supplierCountry, product_code: it.product_code, updated_at: new Date().toISOString() };
+                var patchBody = { quantity: existing.quantity + it.quantity, category: it.category, supplier: supplier, product_code: it.product_code, updated_at: new Date().toISOString() };
                 if (it.discount_price > 0) patchBody.discount_price = it.discount_price;
                 if (it.cost_price > 0) patchBody.cost_price = it.cost_price;
                 if (it.sale_price > 0) patchBody.sale_price = it.sale_price;
                 return apiFetch('/inventory?id=eq.' + existing.id, { method: 'PATCH', body: patchBody });
             } else {
-                return apiFetch('/inventory', { method: 'POST', body: { name: it.name, category: it.category, quantity: it.quantity, supplier: supplier, supplier_country: supplierCountry, product_code: it.product_code, discount_price: it.discount_price, cost_price: it.cost_price, sale_price: it.sale_price }, headers: PREFER_RETURN });
+                return apiFetch('/inventory', { method: 'POST', body: { name: it.name, category: it.category, quantity: it.quantity, supplier: supplier, product_code: it.product_code, discount_price: it.discount_price, cost_price: it.cost_price, sale_price: it.sale_price }, headers: PREFER_RETURN });
             }
         });
         var upsertResults = await Promise.all(upserts);
@@ -584,7 +585,7 @@ async function doBatchInboundExec(items, supplier, supplierCountry) {
         if (logs.length > 0) tasks.push(apiFetch('/operation_logs', { method: 'POST', body: logs, headers: PREFER_RETURN }));
         if (supplier) {
             tasks.push(apiFetch('/suppliers?select=id&name=eq.' + encodeURIComponent(supplier)).then(function(r) {
-                if (!r || r.length === 0) return apiFetch('/suppliers', { method: 'POST', body: { name: supplier, country: supplierCountry }, headers: PREFER_RETURN });
+                if (!r || r.length === 0) return apiFetch('/suppliers', { method: 'POST', body: { name: supplier, country: '' }, headers: PREFER_RETURN });
             }));
         }
         var logIds = [];
@@ -594,7 +595,7 @@ async function doBatchInboundExec(items, supplier, supplierCountry) {
         }
 
         showToast('批量入库成功：' + items.length + ' 项', 'success');
-        document.getElementById('inSupplier').value = ''; document.getElementById('inSupplierCountry').value = '';
+        document.getElementById('inSupplier').value = '';
         document.getElementById('inboundBatchBody').innerHTML = '';
         addInboundRow();
         await loadFromSupabase();
@@ -735,12 +736,12 @@ function renderRow(id) {
         '<td><strong>' + escHtml(info.name) + '</strong></td>' +
         '<td style="font-size:12px;color:var(--text-secondary);">' + escHtml(info.product_code || '-') + '</td>' +
         '<td style="font-size:12px;color:var(--text-secondary);">' + escHtml(info.product_code2 || '-') + '</td>' +
-        '<td class="col-gap"><span class="badge ' + cls + '">' + escHtml(info.category) + '</span></td>' +
-        '<td class="text-right col-gap"><strong>' + qty + '</strong></td>' +
-        '<td class="text-right col-gap">' + (info.cost_price ? '¥' + Number(info.cost_price).toFixed(2) : '-') + '</td>' +
-        '<td class="text-right col-gap">' + (info.discount_price ? '¥' + Number(info.discount_price).toFixed(2) : '-') + '</td>' +
-        '<td class="text-right col-gap">' + (info.sale_price ? '¥' + Number(info.sale_price).toFixed(2) : '-') + '</td>' +
-        '<td class="col-gap">' + escHtml(info.supplier) + (info.supplier_country ? ' (' + escHtml(info.supplier_country) + ')' : '') + '</td>' +
+        '<td><span class="badge ' + cls + '">' + escHtml(info.category) + '</span></td>' +
+        '<td class="text-right"><strong>' + qty + '</strong></td>' +
+        '<td class="text-right">' + (info.cost_price ? '¥' + Number(info.cost_price).toFixed(2) : '-') + '</td>' +
+        '<td class="text-right">' + (info.discount_price ? '¥' + Number(info.discount_price).toFixed(2) : '-') + '</td>' +
+        '<td class="text-right">' + (info.sale_price ? '¥' + Number(info.sale_price).toFixed(2) : '-') + '</td>' +
+        '<td>' + escHtml(info.supplier) + '</td>' +
         '<td class="text-center">' + statusHtml + '</td>' +
         '<td class="text-center"><button class="btn btn-xs btn-outline" data-action="deleteItem" data-id="' + escAttr(id) + '">删</button></td>' +
     '</tr>';
@@ -782,7 +783,7 @@ function startEdit(id) {
         '<td class="text-right"><input class="inline-edit-input" type="number" step="0.01" value="' + (item.cost_price || 0) + '" style="width:60px;" id="editCost_' + id + '"></td>' +
         '<td class="text-right"><input class="inline-edit-input" type="number" step="0.01" value="' + (item.discount_price || 0) + '" style="width:60px;" id="editTax_' + id + '"></td>' +
         '<td class="text-right"><input class="inline-edit-input" type="number" step="0.01" value="' + (item.sale_price || 0) + '" style="width:60px;" id="editSale_' + id + '"></td>' +
-        '<td><input type="text" value="' + escAttr(item.supplier) + '" placeholder="供应商" style="width:70px;height:32px;padding:0 6px;font-size:13px;" id="editSup_' + id + '"><input type="text" value="' + escAttr(item.supplier_country) + '" placeholder="国家" style="width:55px;height:32px;padding:0 6px;font-size:13px;margin-left:4px;" id="editSupC_' + id + '"></td>' +
+        '<td><input type="text" value="' + escAttr(item.supplier) + '" placeholder="供应商" style="width:70px;height:32px;padding:0 6px;font-size:13px;" id="editSup_' + id + '"></td>' +
         '<td class="text-center">-</td>' +
         '<td class="text-center"><button class="btn btn-xs btn-success" onclick="event.stopPropagation();saveEdit(\'' + id + '\')">保存</button> <button class="btn btn-xs btn-outline" onclick="event.stopPropagation();cancelEdit(\'' + id + '\')">取消</button></td>';
 }
@@ -795,7 +796,6 @@ async function saveEdit(id) {
     var qty = parseFloat(document.getElementById('editQty_' + id).value);
     var cat = document.getElementById('editCat_' + id).value;
     var sup = document.getElementById('editSup_' + id).value.trim();
-    var supC = document.getElementById('editSupC_' + id).value.trim();
     var pcode = document.getElementById('editCode_' + id).value.trim();
     var pcode2 = document.getElementById('editCode2_' + id).value.trim();
     var cprice = parseFloat(document.getElementById('editCost_' + id).value) || 0;
@@ -807,7 +807,7 @@ async function saveEdit(id) {
     var item = data.inventory[id];
     lockUI();
     try {
-        await apiFetch('/inventory?id=eq.' + id, { method: 'PATCH', body: { name: newName, quantity: qty, category: cat, supplier: sup, supplier_country: supC, product_code: pcode, product_code2: pcode2, discount_price: tprice, cost_price: cprice, sale_price: sp, updated_at: new Date().toISOString() } });
+        await apiFetch('/inventory?id=eq.' + id, { method: 'PATCH', body: { name: newName, quantity: qty, category: cat, supplier: sup, product_code: pcode, product_code2: pcode2, discount_price: tprice, cost_price: cprice, sale_price: sp, updated_at: new Date().toISOString() } });
         var diff = qty - item.quantity;
         var editLogId = null;
         if (diff !== 0) {
@@ -818,12 +818,12 @@ async function saveEdit(id) {
         if (sup) {
             var supData = await apiFetch('/suppliers?select=id&name=eq.' + encodeURIComponent(sup));
             if (!supData || supData.length === 0) {
-                await apiFetch('/suppliers', { method: 'POST', body: { name: sup, country: supC }, headers: PREFER_RETURN });
-                data.suppliers.push({ name: sup, country: supC });
+                await apiFetch('/suppliers', { method: 'POST', body: { name: sup, country: '' }, headers: PREFER_RETURN });
+                data.suppliers.push({ name: sup, country: '' });
             }
         }
         var oldName = item.name, oldQty = item.quantity, oldCat = item.category, oldSup = item.supplier, oldSupC = item.supplier_country, oldCode = item.product_code, oldCode2 = item.product_code2, oldTax = item.discount_price, oldCost = item.cost_price, oldSale = item.sale_price;
-        data.inventory[id] = { id: id, name: newName, category: cat, quantity: qty, supplier: sup, supplier_country: supC, product_code: pcode, product_code2: pcode2, discount_price: tprice, cost_price: cprice, sale_price: sp };
+        data.inventory[id] = { id: id, name: newName, category: cat, quantity: qty, supplier: sup, supplier_country: (item && item.supplier_country) || '', product_code: pcode, product_code2: pcode2, discount_price: tprice, cost_price: cprice, sale_price: sp };
         var sKw = document.getElementById('searchInput').value.toLowerCase();
         var sCat = document.getElementById('filterCategory').value;
         var stillMatch = (!sKw || newName.toLowerCase().indexOf(sKw) !== -1 || (pcode + ' ' + pcode2).toLowerCase().indexOf(sKw) !== -1) && (!sCat || cat === sCat);
@@ -1450,12 +1450,12 @@ function renderOverview() {
             '<td><strong>' + escHtml(name) + '</strong></td>' +
             '<td style="font-size:12px;color:var(--text-secondary);">' + escHtml(info.product_code || '-') + '</td>' +
             '<td style="font-size:12px;color:var(--text-secondary);">' + escHtml(info.product_code2 || '-') + '</td>' +
-            '<td class="col-gap"><span class="badge ' + cls + '">' + escHtml(info.category) + '</span></td>' +
-            '<td class="text-right col-gap"><strong>' + qty + '</strong></td>' +
-            '<td class="text-right col-gap">' + (info.cost_price ? '¥' + Number(info.cost_price).toFixed(2) : '-') + '</td>' +
-            '<td class="text-right col-gap">' + (info.discount_price ? '¥' + Number(info.discount_price).toFixed(2) : '-') + '</td>' +
-            '<td class="text-right col-gap">' + (info.sale_price ? '¥' + Number(info.sale_price).toFixed(2) : '-') + '</td>' +
-            '<td class="col-gap">' + escHtml(info.supplier) + (info.supplier_country ? ' (' + escHtml(info.supplier_country) + ')' : '') + '</td>' +
+            '<td><span class="badge ' + cls + '">' + escHtml(info.category) + '</span></td>' +
+            '<td class="text-right"><strong>' + qty + '</strong></td>' +
+            '<td class="text-right">' + (info.cost_price ? '¥' + Number(info.cost_price).toFixed(2) : '-') + '</td>' +
+            '<td class="text-right">' + (info.discount_price ? '¥' + Number(info.discount_price).toFixed(2) : '-') + '</td>' +
+            '<td class="text-right">' + (info.sale_price ? '¥' + Number(info.sale_price).toFixed(2) : '-') + '</td>' +
+            '<td>' + escHtml(info.supplier) + '</td>' +
             '<td class="text-center">' + statusHtml + '</td>' +
             '<td class="text-center"><button class="btn btn-xs btn-outline" data-action="deleteItem" data-id="' + escAttr(id) + '">删</button></td>' +
         '</tr>';
@@ -1528,7 +1528,7 @@ function renderCustomers() {
 
 function renderSuppliers() {
     var tbody = document.getElementById('supplierTableBody'), empty = document.getElementById('supplierEmpty');
-    var search = document.getElementById('supplierSearch').value.toLowerCase(), countrySearch = document.getElementById('supplierCountrySearch').value.toLowerCase();
+    var search = document.getElementById('supplierSearch').value.toLowerCase();
     var supStats = {};
     data.logs.forEach(function(l) {
         if (!l.supplier_name) return;
@@ -1538,18 +1538,17 @@ function renderSuppliers() {
     });
     var allSups = data.suppliers.map(function(s) {
         var stats = supStats[s.name] || { last: '' };
-        return { name: s.name, country: s.country, last: stats.last };
+        return { name: s.name, last: stats.last };
     });
     allSups.sort(function(a, b) { return a.name.localeCompare(b.name, 'zh'); });
     var filtered = allSups.filter(function(s) {
         if (search && s.name.toLowerCase().indexOf(search) === -1) return false;
-        if (countrySearch && s.country.toLowerCase().indexOf(countrySearch) === -1) return false;
         return true;
     });
     if (filtered.length === 0) { tbody.innerHTML = ''; empty.style.display = 'block'; return; }
     empty.style.display = 'none';
     tbody.innerHTML = filtered.map(function(s) {
-        return '<tr><td><strong>' + escHtml(s.name) + '</strong></td><td>' + escHtml(s.country) + '</td><td>' + (s.last || '-') + '</td><td class="text-center"><button class="btn btn-xs btn-outline" onclick="deleteSupplier(' + escJsArg(s.name) + ')">删</button></td></tr>';
+        return '<tr><td><strong>' + escHtml(s.name) + '</strong></td><td>' + (s.last || '-') + '</td><td class="text-center"><button class="btn btn-xs btn-outline" onclick="deleteSupplier(' + escJsArg(s.name) + ')">删</button></td></tr>';
     }).join('');
 }
 
@@ -1728,7 +1727,7 @@ document.addEventListener('keydown', function(e) {
     // 分类添加：Enter 直接添加
     if (t.id === 'newCategoryName') { e.preventDefault(); addCategory(); return; }
     // 搜索框不触发提交
-    if (t.id === 'outSearch' || t.id === 'searchInput' || t.id === 'customerSearch' || t.id === 'customerCountrySearch' || t.id === 'supplierSearch' || t.id === 'supplierCountrySearch' || t.id === 'logSearch') return;
+    if (t.id === 'outSearch' || t.id === 'searchInput' || t.id === 'customerSearch' || t.id === 'customerCountrySearch' || t.id === 'supplierSearch' || t.id === 'logSearch') return;
     // 入库面板：Enter 提交入库
     if (document.getElementById('panel-inbound').classList.contains('active') && t.closest('#panel-inbound')) { e.preventDefault(); doBatchInbound(); return; }
     // 出库面板：Enter 提交出库
